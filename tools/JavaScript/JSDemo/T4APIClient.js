@@ -38,6 +38,9 @@ class T4APIClient {
         // Market data
         this.marketSnapshots = new Map();
         this.marketByOrderBooks = new Map();
+        // Last trade price per market. Kept apart from the snapshots because a depth message
+        // replaces the whole snapshot and doesn't always carry trade data.
+        this.lastTradePrices = new Map();
         this.currentSubscription = null;
         this.marketDetails = new Map();
         this.currentMarketId = null;
@@ -311,6 +314,7 @@ class T4APIClient {
         // rather than resuming from a stale book.
         this.marketByOrderBooks.delete(marketId);
         this.marketSnapshots.delete(marketId);
+        this.lastTradePrices.delete(marketId);
         this._depthSeen?.delete(marketId);
 
         this.currentSubscription = null;
@@ -928,6 +932,36 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
         return protection;
     }
 
+    // Keeps the last trade price of a market: the price the account server triggers position protection on.
+    recordLastTradePrice(marketId, lastTradePrice) {
+        const price = parseFloat(lastTradePrice?.value);
+        if (marketId && Number.isFinite(price)) {
+            this.lastTradePrices.set(marketId, price);
+        }
+    }
+
+    // The price a position's stop loss and take profit are checked against: the last trade, which is
+    // what triggers them on the server. Before the first trade it is the side of the book the position
+    // would close against. Null when there is no data for the market, i.e. it isn't subscribed.
+    getPositionProtectionReferencePrice(marketId, netPosition) {
+        const lastTrade = this.lastTradePrices.get(marketId);
+        if (Number.isFinite(lastTrade)) return lastTrade;
+
+        const snapshot = this.marketSnapshots.get(marketId);
+        const closingLevel = netPosition > 0 ? snapshot?.bids?.[0] : snapshot?.offers?.[0];
+        const price = parseFloat(closingLevel?.price?.value);
+        return Number.isFinite(price) ? price : null;
+    }
+
+    // Why a stop loss or take profit price can't protect this position, or null when it can. A bracket
+    // on the wrong side of the market would trigger on the next trade and close the position at once.
+    getPositionProtectionPriceReject(label, isStopLoss, netPosition, price, marketPrice) {
+        const isLong = netPosition > 0;
+        const mustBeBelow = isStopLoss === isLong;
+        if (mustBeBelow ? price < marketPrice : price > marketPrice) return null;
+        return `${label} ${price} must be ${mustBeBelow ? 'below' : 'above'} the market price ${marketPrice} for a ${isLong ? 'long' : 'short'} position`;
+    }
+
     // The trigger price of a position protection leg: the stop price of a stop loss, the limit price of a take profit.
     getPositionProtectionPrice(order) {
         if (!order) return null;
@@ -973,6 +1007,10 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
             { label: 'Take profit', role: OCORole.OCO_ROLE_TAKE_PROFIT, priceType: PriceType.PRICE_TYPE_LIMIT, price: takeProfitPrice, order: current.takeProfit }
         ];
         const priceField = (leg) => leg.priceType === PriceType.PRICE_TYPE_STOP_MARKET ? 'stopPrice' : 'limitPrice';
+        const isNewOrMoved = (leg) => leg.price !== null
+            && (!leg.order || Number(formatPrice(leg.price)) !== this.getPositionProtectionPrice(leg.order));
+
+        this.checkPositionProtectionPrices(marketId, netPosition, legs.filter(isNewOrMoved), formatPrice);
 
         const newOrders = legs
             .filter(leg => leg.price !== null && !leg.order)
@@ -1007,7 +1045,7 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
                 await this.sendMessage({
                     orderPull: { accountId, marketId, manualOrderIndicator: true, pulls: [{ uniqueId: leg.order.uniqueId }] }
                 });
-            } else if (Number(formatPrice(leg.price)) !== this.getPositionProtectionPrice(leg.order)) {
+            } else if (isNewOrMoved(leg)) {
                 await this.sendMessage({
                     orderRevise: {
                         accountId,
@@ -1028,6 +1066,26 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
             ? (leg.order ? 'removed' : 'none')
             : `${leg.order ? 'at' : 'added at'} ${formatPrice(leg.price)}`;
         this.log(`Position protection for ${marketId} (net ${netPosition}): stop loss ${describe(legs[0])}, take profit ${describe(legs[1])}`, 'info');
+    }
+
+    // Refuses, before anything is sent, a new or moved stop loss / take profit that is on the wrong side
+    // of the market. The server takes any price and would close the position on the next trade.
+    checkPositionProtectionPrices(marketId, netPosition, changedLegs, formatPrice) {
+        if (changedLegs.length === 0) return;
+
+        const marketPrice = this.getPositionProtectionReferencePrice(marketId, netPosition);
+        if (marketPrice === null) {
+            throw new Error(`Protect position: no market price for ${marketId} yet. Select that market so the stop loss and take profit can be checked against it.`);
+        }
+
+        const isStopLoss = (leg) => leg.role === T4ProtoV2.t4proto.v2.common.OCORole.OCO_ROLE_STOP_LOSS;
+        const rejects = changedLegs
+            .map(leg => this.getPositionProtectionPriceReject(
+                leg.label, isStopLoss(leg), netPosition, Number(formatPrice(leg.price)), Number(formatPrice(marketPrice))))
+            .filter(Boolean);
+        if (rejects.length > 0) {
+            throw new Error(`Protect position: ${rejects.join('; ')}.`);
+        }
     }
 
     handleMessage(event) {
@@ -1433,6 +1491,7 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
 
     handleMarketDepth(depth) {
         this.marketSnapshots.set(depth.marketId, depth);
+        this.recordLastTradePrice(depth.marketId, depth.tradeData?.lastTradePrice);
 
         // One-shot confirmation that live depth is actually arriving for this market
         // (subscribe/market-details succeeding does not guarantee a live book). Helps
@@ -1489,6 +1548,7 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
     // reflows to starve the main thread. The chart candle stream and market-data
     // panel already surface the print.
     handleMarketTrade(trade) {
+        this.recordLastTradePrice(trade.marketId, trade.lastTradePrice);
         if (this.marketByOrderBooks.has(trade.marketId)) {
             const book = this.getOrCreateMarketByOrderBook(trade.marketId);
             book.processTrade(trade);

@@ -37,9 +37,9 @@ function showPositionProtectionDialog(position) {
     const isLong = net > 0;
     document.getElementById('protectionTitle').textContent =
         `Protect ${isLong ? 'Long' : 'Short'} ${Math.abs(net)} ${position.marketId}`;
-    document.getElementById('protectionHint').textContent = isLong
-        ? 'Stop loss below the market, take profit above it. Leave a field empty to remove that bracket.'
-        : 'Stop loss above the market, take profit below it. Leave a field empty to remove that bracket.';
+    document.getElementById('protectionHint').textContent =
+        getProtectionHint(isLong, client.getPositionProtectionReferencePrice(position.marketId, net));
+    showProtectionError(null);
     document.getElementById('protectionStopLoss').value = stopLoss ?? '';
     document.getElementById('protectionTakeProfit').value = takeProfit ?? '';
     document.getElementById('removeProtectionBtn').disabled = !protection.stopLoss && !protection.takeProfit;
@@ -52,7 +52,26 @@ function hidePositionProtectionDialog() {
     currentProtectedPosition = null;
 }
 
+// Explains what prices the dialog takes, around the price they are checked against when there is one.
+function getProtectionHint(isLong, marketPrice) {
+    const sides = isLong ? 'stop loss below it, take profit above it' : 'stop loss above it, take profit below it';
+    const market = marketPrice === null
+        ? 'No market price yet: select this market so the prices can be checked. Then enter prices,'
+        : `Market price ${marketPrice}. Enter prices, not distances:`;
+    return `${market} ${sides}. Leave a field empty to remove that bracket.`;
+}
+
+// Shows an error inside the dialog, or hides it when message is null.
+function showProtectionError(message) {
+    const error = document.getElementById('protectionError');
+    if (!error) return;
+    error.textContent = message ?? '';
+    error.style.display = message ? '' : 'none';
+}
+
+// Reports a failed save in the dialog and the log, leaving the dialog open so the prices can be fixed.
 function logProtectionError(message) {
+    showProtectionError(message);
     if (window.client?.log) window.client.log(message, 'error'); else console.error(message);
 }
 
@@ -78,6 +97,7 @@ async function handleProtectionSave() {
         await window.client.setPositionProtection(accountId, marketId, net, stopLoss, takeProfit);
     } catch (error) {
         logProtectionError(error.message);
+        return;
     }
 
     hidePositionProtectionDialog();
@@ -91,6 +111,7 @@ async function handleProtectionRemove() {
         await window.client.setPositionProtection(accountId, marketId, net, null, null);
     } catch (error) {
         logProtectionError(error.message);
+        return;
     }
 
     hidePositionProtectionDialog();
