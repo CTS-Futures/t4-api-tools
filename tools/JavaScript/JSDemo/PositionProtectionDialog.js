@@ -54,11 +54,13 @@ function hidePositionProtectionDialog() {
 
 // Explains what prices the dialog takes, around the price they are checked against when there is one.
 function getProtectionHint(isLong, marketPrice) {
-    const sides = isLong ? 'stop loss below it, take profit above it' : 'stop loss above it, take profit below it';
     const market = marketPrice === null
-        ? 'No market price yet: select this market so the prices can be checked. Then enter prices,'
-        : `Market price ${marketPrice}. Enter prices, not distances:`;
-    return `${market} ${sides}. Leave a field empty to remove that bracket.`;
+        ? 'No market price yet: select this market so the prices can be checked.'
+        : `Market price ${marketPrice}.`;
+    const sides = isLong
+        ? 'stop loss below the market, take profit above it'
+        : 'stop loss above the market, take profit below it';
+    return `${market} Enter prices, not distances: ${sides}. Leave a field empty to remove that bracket.`;
 }
 
 // Shows an error inside the dialog, or hides it when message is null.
