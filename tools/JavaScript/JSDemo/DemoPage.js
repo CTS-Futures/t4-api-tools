@@ -543,6 +543,8 @@
                 syncChartOverlays();
             } else if (update.type === 'orders') {
                 updateOrdersTable(update.orders);
+                // The positions table shows each position's stop loss / take profit, which are orders.
+                updatePositionsTable(Array.from(client.positions.values()));
                 syncChartOverlays();
             } else if (update.type === 'accountProfit') {
                 debouncedRenderAccountsTable();
@@ -712,6 +714,12 @@
                 const accountInfo = client.accounts.get(position.accountId);
                 const accountDisplay = accountInfo ? (accountInfo.accountName || accountInfo.displayName || position.accountId) : position.accountId;
 
+                const protection = client.getPositionProtection(position.accountId, position.marketId);
+                const stopLossPrice = client.getPositionProtectionPrice(protection.stopLoss);
+                const takeProfitPrice = client.getPositionProtectionPrice(protection.takeProfit);
+                // experimental.html shares this table but has no protection dialog.
+                const canProtect = net !== 0 && typeof window.showPositionProtectionDialog === 'function';
+
                 row.innerHTML = `
                     <td>${accountDisplay}</td>
                     <td>${position.marketId}</td>
@@ -719,7 +727,12 @@
                     <td class="${pnlColor}">$${pnl}</td>
                     <td class="${uplColor}">$${uplValue.toFixed(2)}</td>
                     <td>${workingBuys}/${workingSells}</td>
+                    <td>${stopLossPrice ?? '-'}</td>
+                    <td>${takeProfitPrice ?? '-'}</td>
                     <td>
+                        <button class="action-btn protect-btn" title="Stop loss / take profit" ${canProtect ? '' : 'disabled'}>
+                            <i class="fas fa-shield-alt"></i>
+                        </button>
                         <button class="action-btn flatten-btn" ${net === 0 ? 'disabled' : ''} data-market-id="${position.marketId}" data-net="${net}">
                             <i class="fas fa-compress-arrows-alt"></i>
                         </button>
@@ -727,6 +740,10 @@
                 `;
                 elements.positionsTable.appendChild(row);
 
+                if (canProtect) {
+                    const protectBtn = row.querySelector('.protect-btn');
+                    protectBtn.addEventListener('click', () => window.showPositionProtectionDialog(position));
+                }
                 if (net !== 0) {
                     const flattenBtn = row.querySelector('.flatten-btn');
                     flattenBtn.addEventListener('click', () => client.flattenPosition(position.accountId, position.marketId, net));
@@ -773,6 +790,15 @@
             return roleNames[role ?? roles.OCO_ROLE_UNDEFINED] ?? 'Unknown';
         }
 
+        // Stop orders reloaded by the account server carry a limit price of 0 next to their stop price,
+        // so the price shown follows the order type rather than whichever price is set.
+        function getOrderDisplayPrice(order) {
+            const limitPrice = order.currentLimitPrice?.value || order.limitPrice?.value;
+            const stopPrice = order.currentStopPrice?.value || order.stopPrice?.value;
+            const primaryPrice = isStopOrder(order) ? stopPrice : limitPrice;
+            return primaryPrice || limitPrice || stopPrice || '-';
+        }
+
         function updateOrdersTable(orders) {
             elements.ordersTable.innerHTML = '';
             const sortedOrders = orders.sort((a, b) => new Date(b.time.seconds * 1000) - new Date(a.time.seconds * 1000));
@@ -783,11 +809,7 @@
                 const side = order.buySell === 1 ? 'Buy' : 'Sell';
                 const isEditable = order.status === 1 || order.status === 4; // Working or Held
                 const statusText = getOrderStatusText(order.status);
-                const price = order.currentLimitPrice?.value
-                    || order.currentStopPrice?.value
-                    || order.limitPrice?.value
-                    || order.stopPrice?.value
-                    || '-';
+                const price = getOrderDisplayPrice(order);
 
                 row.innerHTML = `
             <td>${time}</td>
@@ -796,7 +818,7 @@
             <td>${order.currentVolume?.value ?? order.currentVolume ?? '-'}</td>
             <td>${price}</td>
             <td>${statusText}</td>
-            <td>${getOcoRoleText(order.ocoRole)}</td>
+            <td>${getOcoRoleText(order.ocoRole)}${order.orderLink === T4ProtoV2.t4proto.v2.common.OrderLink.ORDER_LINK_POSITION_PROTECTION ? ' (Position)' : ''}</td>
             <td>
                 <button class="action-btn" ${!isEditable ? 'disabled' : ''} data-order-id="${order.uniqueId}">
                     <i class="fas fa-edit"></i>

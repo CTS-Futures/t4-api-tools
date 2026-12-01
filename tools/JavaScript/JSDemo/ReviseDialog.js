@@ -37,7 +37,17 @@ function isStopOrder(order) {
         || order.priceType === PRICE_TYPE_STOP_MARKET;
 }
 
+// A stop loss / take profit attached to a position: the server owns its volume, only its price can change.
+function isPositionProtectionOrder(order) {
+    return order.orderLink === T4ProtoV2.t4proto.v2.common.OrderLink.ORDER_LINK_POSITION_PROTECTION;
+}
+
 function getOrderRoleLabel(order) {
+    if (isPositionProtectionOrder(order)) {
+        return order.ocoRole === T4ProtoV2.t4proto.v2.common.OCORole.OCO_ROLE_STOP_LOSS
+            ? 'Position Stop Loss'
+            : 'Position Take Profit';
+    }
     const tag = order.activationData
         || order.instructionExtra?.activationData
         || '';
@@ -72,7 +82,9 @@ function showOrderEditDialog(order) {
     if (priceLabel) priceLabel.textContent = stop ? 'Stop Price:' : 'Limit Price:';
 
     // V2 volumes are Decimal wrappers; the number input needs the inner value.
-    document.getElementById('editOrderVolume').value = order.currentVolume?.value ?? order.currentVolume ?? 0;
+    const volumeInput = document.getElementById('editOrderVolume');
+    volumeInput.value = order.currentVolume?.value ?? order.currentVolume ?? 0;
+    volumeInput.disabled = isPositionProtectionOrder(order);
 
     // Use || (not ??) so empty-string protobuf wrapper values fall through.
     const priceVal = stop

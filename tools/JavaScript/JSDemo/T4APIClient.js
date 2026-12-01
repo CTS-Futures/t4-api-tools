@@ -898,6 +898,138 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
         this.log(`Flatten submitted: ${sideText} ${volume} @ Flatten (Market: ${marketId})`, 'info');
     }
 
+    // Position protection (ORDER_LINK_POSITION_PROTECTION): a stop loss and/or take profit attached to an
+    // open position rather than to an order. The account server holds them until the market trades at
+    // their price, keeps their volume at the size of the position, and pulls them when it goes flat or
+    // changes side. When one triggers it closes the whole position at market, which pulls the other.
+
+    // The held stop loss and take profit of a position, or null for each one it doesn't have. A leg that
+    // has triggered is the order closing the position, no longer one of its brackets.
+    getPositionProtection(accountId, marketId) {
+        const { OrderLink, OCORole, OrderStatus, ActivationType } = T4ProtoV2.t4proto.v2.common;
+        const protection = { stopLoss: null, takeProfit: null };
+
+        for (const order of this.orders.values()) {
+            if (order.orderLink !== OrderLink.ORDER_LINK_POSITION_PROTECTION
+                || order.accountId !== accountId
+                || order.marketId !== marketId
+                || order.status !== OrderStatus.ORDER_STATUS_WORKING
+                || order.activationType === ActivationType.ACTIVATION_TYPE_TRIGGERED) {
+                continue;
+            }
+
+            if (order.ocoRole === OCORole.OCO_ROLE_STOP_LOSS) {
+                protection.stopLoss = order;
+            } else if (order.ocoRole === OCORole.OCO_ROLE_TAKE_PROFIT) {
+                protection.takeProfit = order;
+            }
+        }
+
+        return protection;
+    }
+
+    // The trigger price of a position protection leg: the stop price of a stop loss, the limit price of a take profit.
+    getPositionProtectionPrice(order) {
+        if (!order) return null;
+        const isStopLoss = order.ocoRole === T4ProtoV2.t4proto.v2.common.OCORole.OCO_ROLE_STOP_LOSS;
+        const value = isStopLoss
+            ? (order.currentStopPrice?.value || order.stopPrice?.value)
+            : (order.currentLimitPrice?.value || order.limitPrice?.value);
+        const price = parseFloat(value);
+        return Number.isFinite(price) ? price : null;
+    }
+
+    // Sets the stop loss and take profit of a position to exactly the given prices, the way TradingView
+    // edits position brackets: a bracket the position doesn't have is added, one at another price is
+    // moved, and one passed as null is removed. Each bracket is independent, so changing one never
+    // touches the other.
+    async setPositionProtection(accountId, marketId, netPosition, stopLossPrice, takeProfitPrice) {
+        if (!accountId || !marketId) {
+            throw new Error('Protect position: no account or market');
+        }
+        if (!netPosition) {
+            throw new Error('Protect position: there is no open position to protect');
+        }
+        const invalid = (price) => price !== null && !Number.isFinite(price);
+        if (invalid(stopLossPrice) || invalid(takeProfitPrice)) {
+            throw new Error('Protect position: prices must be numbers');
+        }
+
+        // The positions table lists every account; its brackets are only known once its orders are subscribed.
+        await this.ensureAccountsSubscribed([accountId]);
+
+        const { OrderLink, OCORole, BuySell, PriceType, TimeType, ActivationType } = T4ProtoV2.t4proto.v2.common;
+        const current = this.getPositionProtection(accountId, marketId);
+        const closingSide = netPosition > 0 ? BuySell.BUY_SELL_SELL : BuySell.BUY_SELL_BUY;
+
+        const marketDetails = this.getMarketDetails(marketId);
+        const priceDecimals = marketDetails
+            ? ((this.config.priceFormat === 0) ? marketDetails.decimals : marketDetails.realDecimals)
+            : 2;
+        const formatPrice = (price) => Number(price).toFixed(priceDecimals);
+
+        const legs = [
+            { label: 'Stop loss', role: OCORole.OCO_ROLE_STOP_LOSS, priceType: PriceType.PRICE_TYPE_STOP_MARKET, price: stopLossPrice, order: current.stopLoss },
+            { label: 'Take profit', role: OCORole.OCO_ROLE_TAKE_PROFIT, priceType: PriceType.PRICE_TYPE_LIMIT, price: takeProfitPrice, order: current.takeProfit }
+        ];
+        const priceField = (leg) => leg.priceType === PriceType.PRICE_TYPE_STOP_MARKET ? 'stopPrice' : 'limitPrice';
+
+        const newOrders = legs
+            .filter(leg => leg.price !== null && !leg.order)
+            .map(leg => ({
+                ocoRole: leg.role,
+                buySell: closingSide,
+                priceType: leg.priceType,
+                timeType: TimeType.TIME_TYPE_GOOD_TILL_CANCELLED,
+                activationType: ActivationType.ACTIVATION_TYPE_IMMEDIATE,
+                // The server keeps the volume at the size of the position from here on.
+                volume: { value: String(Math.abs(netPosition)) },
+                [priceField(leg)]: { value: formatPrice(leg.price) },
+                ClOrdId: crypto.randomUUID()
+            }));
+
+        if (newOrders.length > 0) {
+            const submission = {
+                accountId,
+                marketId,
+                orderLink: OrderLink.ORDER_LINK_POSITION_PROTECTION,
+                manualOrderIndicator: true,
+                orders: newOrders
+            };
+            await this.sendMessage({ orderSubmit: submission });
+            this.logSubmittedClOrdIds(submission);
+        }
+
+        for (const leg of legs) {
+            if (!leg.order) continue;
+
+            if (leg.price === null) {
+                await this.sendMessage({
+                    orderPull: { accountId, marketId, manualOrderIndicator: true, pulls: [{ uniqueId: leg.order.uniqueId }] }
+                });
+            } else if (Number(formatPrice(leg.price)) !== this.getPositionProtectionPrice(leg.order)) {
+                await this.sendMessage({
+                    orderRevise: {
+                        accountId,
+                        marketId,
+                        manualOrderIndicator: true,
+                        revisions: [{
+                            uniqueId: leg.order.uniqueId,
+                            // Ignored by the server, which keeps the volume at the size of the position.
+                            volume: { value: String(leg.order.currentVolume?.value ?? leg.order.currentVolume ?? Math.abs(netPosition)) },
+                            [priceField(leg)]: { value: formatPrice(leg.price) }
+                        }]
+                    }
+                });
+            }
+        }
+
+        const describe = (leg) => leg.price === null
+            ? (leg.order ? 'removed' : 'none')
+            : `${leg.order ? 'at' : 'added at'} ${formatPrice(leg.price)}`;
+        this.log(`Position protection for ${marketId} (net ${netPosition}): stop loss ${describe(legs[0])}, take profit ${describe(legs[1])}`, 'info');
+    }
+
     handleMessage(event) {
         this.lastMessageReceived = Date.now();
 

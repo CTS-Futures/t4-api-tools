@@ -263,6 +263,8 @@
                     <th>P&L</th>
                     <th>UP&L</th>
                     <th>Working</th>
+                    <th>Stop Loss</th>
+                    <th>Take Profit</th>
                     <th>Action</th>
                 </tr>
                 </thead>
@@ -354,6 +356,7 @@
 <script src="ContractPicker.js"></script>
 <script src="ExpiryPicker.js"></script>
 <script src="ReviseDialog.js"></script>
+<script src="PositionProtectionDialog.js"></script>
 <script src="TradeHistory.js"></script>
 <script src="DomLadder.js"></script>
 <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
@@ -439,6 +442,31 @@
             <button class="btn confirm-btn" id="reviseOrderBtn">Revise</button>
             <button class="btn confirm-btn" id="addBracketsBtn">Add Brackets</button>
             <button class="btn cancel-btn" id="cancelEditBtn">Cancel</button>
+        </div>
+    </div>
+</div>
+
+<div class="order-edit-overlay" id="positionProtectionOverlay" style="display: none;">
+    <div class="order-edit-dialog">
+        <div class="order-edit-header">
+            <h3 id="protectionTitle">Protect Position</h3>
+            <button class="close-btn">&times;</button>
+        </div>
+        <div class="order-edit-content">
+            <p id="protectionHint" style="margin-top: 0; font-size: 12px;"></p>
+            <div class="form-group">
+                <label for="protectionStopLoss">Stop Loss (price):</label>
+                <input type="number" id="protectionStopLoss" step="0.01" placeholder="None">
+            </div>
+            <div class="form-group">
+                <label for="protectionTakeProfit">Take Profit (price):</label>
+                <input type="number" id="protectionTakeProfit" step="0.01" placeholder="None">
+            </div>
+        </div>
+        <div class="order-edit-footer">
+            <button class="btn confirm-btn" id="saveProtectionBtn">Save</button>
+            <button class="btn pull-btn" id="removeProtectionBtn">Remove Both</button>
+            <button class="btn cancel-btn" id="cancelProtectionBtn">Cancel</button>
         </div>
     </div>
 </div>
