@@ -45,8 +45,43 @@
         if (env.name) {
             const badge = document.createElement('span');
             badge.textContent = `TEST ENV: ${env.name}`;
-            badge.style.cssText = 'margin-right:8px;padding:2px 6px;border-radius:4px;background:#fde68a;color:#78350f;font-size:12px;font-weight:bold';
+            badge.style.cssText = 'margin-right:8px;padding:2px 6px;border-radius:4px;background:#fde68a;color:#78350f;font-size:12px;font-weight:bold;cursor:pointer';
+            badge.title = 'Click to show what is running in this environment';
             select.parentNode.insertBefore(badge, select);
+            showRunningVersions(badge);
         }
     });
+    // What is running: environment.json (written by env.sh next to config.js) lists each service's branch and commit,
+    // and which ones are under test (not on their default branch). Shown in a panel toggled from the badge.
+    async function showRunningVersions(badge) {
+        let info;
+        try {
+            const r = await fetch('environment.json', { cache: 'no-store' });
+            if (!r.ok) return;
+            info = await r.json();
+        } catch (e) { return; }
+
+        const under = info.underTest || [];
+        if (under.length) {
+            badge.textContent += ` • UNDER TEST: ${under.length}`;
+            badge.style.background = '#fca5a5'; badge.style.color = '#7f1d1d';
+        }
+
+        const panel = document.createElement('div');
+        panel.hidden = true;
+        panel.style.cssText = 'margin:6px 0;padding:8px;border:1px solid #d1d5db;border-radius:6px;background:#fffbeb;font-size:12px';
+        const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+        const rows = (info.services || []).map((x) =>
+            `<tr style="${x.underTest ? 'background:#fecaca;font-weight:bold' : ''}">` +
+            `<td>${esc(x.service)}</td><td>${esc(x.ref)}</td>` +
+            `<td><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.shortCommit)}</a></td>` +
+            `<td>${x.underTest ? 'UNDER TEST (default ' + esc(x.defaultRef) + ')' : 'default'}</td></tr>`).join('');
+        panel.innerHTML = `<div><b>Environment ${esc(info.environment)}</b> &mdash; created ${esc(info.createdUtc)}</div>` +
+            `<table style="border-collapse:collapse;margin-top:4px"><thead><tr style="text-align:left"><th style="padding-right:14px">Service</th>` +
+            `<th style="padding-right:14px">Branch</th><th style="padding-right:14px">Commit</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
+        const header = document.querySelector('.connection-header');
+        if (header && header.parentNode) header.parentNode.insertBefore(panel, header.nextSibling);
+        badge.addEventListener('click', () => { panel.hidden = !panel.hidden; });
+        if (under.length) panel.hidden = false;   // services under test are always visible on first load
+    }
 })();
