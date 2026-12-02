@@ -824,6 +824,8 @@
         // Connection functions
         async function connect() {
             try {
+                // Test-environment user picker (no-op unless config.js defines testEnvironment)
+                if (typeof applyTestEnvUser === 'function') applyTestEnvUser(client);
                 // Connect to WebSocket
                 await client.connect();
 
