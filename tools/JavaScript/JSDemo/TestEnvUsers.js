@@ -73,14 +73,20 @@
         panel.hidden = true;
         panel.style.cssText = 'margin:6px 0;padding:8px;border:1px solid #d1d5db;border-radius:6px;background:#fffbeb;font-size:12px';
         const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-        const rows = (info.services || []).map((x) =>
-            `<tr style="${x.underTest ? 'background:#fecaca;font-weight:bold' : ''}">` +
-            `<td>${esc(x.service)}</td><td>${esc(x.ref)}</td>` +
-            `<td><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.shortCommit)}</a></td>` +
-            `<td>${x.underTest ? 'UNDER TEST (default ' + esc(x.defaultRef) + ')' : 'default'}</td></tr>`).join('');
+        const services = info.services || [];
+        const table = (list, withDefault) => list.length
+            ? `<table style="border-collapse:collapse;margin-top:4px"><thead><tr style="text-align:left"><th style="padding-right:14px">Service</th>` +
+              `<th style="padding-right:14px">Branch</th><th style="padding-right:14px">Commit</th>${withDefault ? '<th>Default branch</th>' : ''}</tr></thead><tbody>` +
+              list.map((x) => `<tr><td style="padding-right:14px">${esc(x.service)}</td><td style="padding-right:14px">${esc(x.ref)}</td>` +
+                  `<td style="padding-right:14px"><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.shortCommit)}</a></td>` +
+                  (withDefault ? `<td>${esc(x.defaultRef)}</td>` : '') + '</tr>').join('') + '</tbody></table>'
+            : '<div style="margin-top:4px"><i>none</i></div>';
+        const section = (title, list, open, withDefault, style) =>
+            `<details ${open ? 'open' : ''} style="margin-top:6px;${style}"><summary style="cursor:pointer;font-weight:bold">${title} (${list.length})</summary>${table(list, withDefault)}</details>`;
+        const test = services.filter((x) => x.underTest), dflt = services.filter((x) => !x.underTest);
         panel.innerHTML = `<div><b>Environment ${esc(info.environment)}</b> &mdash; created ${esc(info.createdUtc)}</div>` +
-            `<table style="border-collapse:collapse;margin-top:4px"><thead><tr style="text-align:left"><th style="padding-right:14px">Service</th>` +
-            `<th style="padding-right:14px">Branch</th><th style="padding-right:14px">Commit</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
+            section('Services under test', test, true, true, 'background:#fecaca;padding:4px 6px;border-radius:4px') +
+            section('Services on their default branch', dflt, false, false, '');
         const header = document.querySelector('.connection-header');
         if (header && header.parentNode) header.parentNode.insertBefore(panel, header.nextSibling);
         badge.addEventListener('click', () => { panel.hidden = !panel.hidden; });
