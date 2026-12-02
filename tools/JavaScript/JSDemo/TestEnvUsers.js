@@ -36,7 +36,10 @@
             opt.textContent = u.label || `${u.firm} / ${u.userName}`;
             select.appendChild(opt);
         });
-        select.addEventListener('change', () => { selected = env.users[parseInt(select.value, 10)]; });
+        select.addEventListener('change', () => {
+            selected = env.users[parseInt(select.value, 10)];
+            if (typeof window.onTestEnvUserChanged === 'function') window.onTestEnvUserChanged();
+        });
         connectBtn.parentNode.insertBefore(select, connectBtn);
 
         if (env.name) {

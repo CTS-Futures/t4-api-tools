@@ -132,6 +132,30 @@ class T4APIClient {
         }
     }
 
+    // Drops everything that belongs to the previous login (accounts, positions, orders, fills, tokens,
+    // market state) so a different user starts from a clean slate. Handlers and settings are kept.
+    resetSession() {
+        this.loginResponse = null;
+        this.accounts.clear();
+        this.selectedAccount = null;
+        this.subscribedAccounts.clear();
+        this.jwtToken = null;
+        this.jwtExpiration = null;
+        this.pendingTokenRequest = null;
+        this.marketSnapshots.clear();
+        this.marketByOrderBooks.clear();
+        this.marketDetails.clear();
+        this.currentSubscription = null;
+        this.currentMarketId = null;
+        this.positions.clear();
+        this.orders.clear();
+        this.accountProfits.clear();
+        this.accountUpdates.clear();
+        this.accountDetailsCount = 0;
+        this.pendingBatches.clear();
+        this.clearFills();
+    }
+
     disconnect() {
         this.isDisposed = true;
 

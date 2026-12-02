@@ -825,6 +825,7 @@
         async function connect() {
             try {
                 // Test-environment user picker (no-op unless config.js defines testEnvironment)
+                clearSessionUI(); // never carry a previous user's data into a new login
                 if (typeof applyTestEnvUser === 'function') applyTestEnvUser(client);
                 // Connect to WebSocket
                 await client.connect();
@@ -844,13 +845,31 @@
             }
         }
 
-        function disconnect() {
-            client.disconnect();
+        // Blank every panel that shows data belonging to the logged-in user or their market subscription.
+        function clearSessionUI() {
+            client.resetSession();
             updatePositionsTable([]);
             updateOrdersTable([]);
             updateAccountSelect([]);
             renderAccountsTable();
+            batchRows.length = 0;
+            renderBatch();
+            elements.batchStatus.hidden = true;
+            elements.batchStatus.textContent = '';
+            elements.marketDataHeader.textContent = 'Market Data';
+            elements.bestBid.textContent = '-';
+            elements.bestOffer.textContent = '-';
+            elements.lastTrade.textContent = '-';
+            if (typeof syncChartOverlays === 'function') syncChartOverlays();
         }
+
+        function disconnect() {
+            client.disconnect();
+            clearSessionUI();
+        }
+
+        // Test-environment user picker: switching user drops the current login and clears the screen.
+        window.onTestEnvUserChanged = () => { if (client.isConnected) client.disconnect(); clearSessionUI(); };
 
         // Current last-trade price for a market as a Number, or null if no trade
         // has printed yet. The client's stored snapshot is refreshed on every depth
