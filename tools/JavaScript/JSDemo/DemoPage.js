@@ -859,7 +859,10 @@
             renderBatch();
             elements.batchStatus.hidden = true;
             elements.batchStatus.textContent = '';
-            elements.marketDataHeader.textContent = 'Market Data';
+            // Reset only the contract label. Never set textContent on the header itself: it also holds the contract
+            // picker link, the subscription-type select, the trades toggle and the expiry icon.
+            const contractLink = elements.marketDataHeader.querySelector('.market-contract-link');
+            if (contractLink) contractLink.textContent = '...';
             elements.bestBid.textContent = '-';
             elements.bestOffer.textContent = '-';
             elements.lastTrade.textContent = '-';
