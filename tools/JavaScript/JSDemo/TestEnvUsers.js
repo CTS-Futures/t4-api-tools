@@ -12,10 +12,12 @@
     const env = (typeof T4_CONFIG !== 'undefined') ? T4_CONFIG.testEnvironment : null;
     if (!env || !Array.isArray(env.users) || env.users.length === 0) {
         window.applyTestEnvUser = () => {};
+        window.testEnvActive = false;   // no testEnvironment in config.js: leave the page exactly as it was
         return;
     }
 
     let selected = env.users[0];
+    window.testEnvActive = true;
 
     window.applyTestEnvUser = (client) => {
         Object.assign(client.config, {

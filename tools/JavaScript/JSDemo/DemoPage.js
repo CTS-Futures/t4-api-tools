@@ -825,7 +825,7 @@
         async function connect() {
             try {
                 // Test-environment user picker (no-op unless config.js defines testEnvironment)
-                clearSessionUI(); // never carry a previous user's data into a new login
+                if (window.testEnvActive) clearSessionUI(); // never carry a previous user's data into a new login
                 if (typeof applyTestEnvUser === 'function') applyTestEnvUser(client);
                 // Connect to WebSocket
                 await client.connect();
@@ -847,11 +847,14 @@
 
         // Blank every panel that shows data belonging to the logged-in user or their market subscription.
         function clearSessionUI() {
-            client.resetSession();
             updatePositionsTable([]);
             updateOrdersTable([]);
             updateAccountSelect([]);
             renderAccountsTable();
+            // Everything below is test-environment behaviour only (window.testEnvActive is set by TestEnvUsers.js when
+            // config.js defines testEnvironment); without it the page behaves exactly as it always has.
+            if (!window.testEnvActive) return;
+            client.resetSession();
             batchRows.length = 0;
             renderBatch();
             elements.batchStatus.hidden = true;
