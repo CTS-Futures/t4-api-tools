@@ -556,9 +556,10 @@ enum OrderLink {
   ORDER_LINK_AUTO_OCO_P = 7;
   ORDER_LINK_AUTO_OCO_M = 8;
   ORDER_LINK_AUTO_OCO_MP = 9;
-  // Stop loss and/or take profit protecting the account's open position in the market. Held server side and
-  // sized to the position until the market trades at their price, then sent as a market order for the whole
-  // position; pulled when the position goes flat or changes side.
+  // Stop loss and/or take profit protecting the account's open position in the market. Both work at the
+  // exchange: the take profit as a limit order, the stop loss as a stop order (synthetic only where the
+  // exchange has no native stops). The server keeps their volume at the size of the position, revising them
+  // whenever it changes, and pulls them when the position goes flat or changes side.
   ORDER_LINK_POSITION_PROTECTION = 10;
 }
 

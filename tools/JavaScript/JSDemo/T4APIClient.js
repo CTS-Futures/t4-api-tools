@@ -903,12 +903,12 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
     }
 
     // Position protection (ORDER_LINK_POSITION_PROTECTION): a stop loss and/or take profit attached to an
-    // open position rather than to an order. The account server holds them until the market trades at
-    // their price, keeps their volume at the size of the position, and pulls them when it goes flat or
-    // changes side. When one triggers it closes the whole position at market, which pulls the other.
+    // open position rather than to an order. Both work at the exchange, the take profit as a limit and the
+    // stop loss as a stop. The account server keeps their volume at the size of the position, revising them
+    // whenever it changes, and pulls them when it goes flat or changes side. When one fills, the other is
+    // revised down to what is left of the position, and pulled once it is flat.
 
-    // The held stop loss and take profit of a position, or null for each one it doesn't have. A leg that
-    // has triggered is the order closing the position, no longer one of its brackets.
+    // The working stop loss and take profit of a position, or null for each one it doesn't have.
     getPositionProtection(accountId, marketId) {
         const { OrderLink, OCORole, OrderStatus, ActivationType } = T4ProtoV2.t4proto.v2.common;
         const protection = { stopLoss: null, takeProfit: null };
@@ -932,7 +932,7 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
         return protection;
     }
 
-    // Keeps the last trade price of a market: the price the account server triggers position protection on.
+    // Keeps the last trade price of a market: the price a new stop loss or take profit is checked against.
     recordLastTradePrice(marketId, lastTradePrice) {
         const price = parseFloat(lastTradePrice?.value);
         if (marketId && Number.isFinite(price)) {
@@ -941,7 +941,7 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
     }
 
     // The price a position's stop loss and take profit are checked against: the last trade, which is
-    // what triggers them on the server. Before the first trade it is the side of the book the position
+    // what exchanges elect stops on. Before the first trade it is the side of the book the position
     // would close against. Null when there is no data for the market, i.e. it isn't subscribed.
     getPositionProtectionReferencePrice(marketId, netPosition) {
         const lastTrade = this.lastTradePrices.get(marketId);
@@ -954,7 +954,8 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
     }
 
     // Why a stop loss or take profit price can't protect this position, or null when it can. A bracket
-    // on the wrong side of the market would trigger on the next trade and close the position at once.
+    // on the wrong side of the market would close the position at once: a take profit through the market
+    // fills straight away, and a stop through it is elected at once or rejected by the exchange.
     getPositionProtectionPriceReject(label, isStopLoss, netPosition, price, marketPrice) {
         const isLong = netPosition > 0;
         const mustBeBelow = isStopLoss === isLong;
@@ -1069,7 +1070,7 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
     }
 
     // Refuses, before anything is sent, a new or moved stop loss / take profit that is on the wrong side
-    // of the market. The server takes any price and would close the position on the next trade.
+    // of the market. The server takes any price, and the exchange would close the position at once.
     checkPositionProtectionPrices(marketId, netPosition, changedLegs, formatPrice) {
         if (changedLegs.length === 0) return;
 
