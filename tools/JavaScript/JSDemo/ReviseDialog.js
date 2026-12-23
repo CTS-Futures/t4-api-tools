@@ -44,9 +44,10 @@ function isPositionProtectionOrder(order) {
 
 function getOrderRoleLabel(order) {
     if (isPositionProtectionOrder(order)) {
-        return order.ocoRole === T4ProtoV2.t4proto.v2.common.OCORole.OCO_ROLE_STOP_LOSS
-            ? 'Position Stop Loss'
-            : 'Position Take Profit';
+        const role = order.ocoRole === T4ProtoV2.t4proto.v2.common.OCORole.OCO_ROLE_STOP_LOSS
+            ? 'Stop Loss'
+            : 'Take Profit';
+        return `Position ${window.client.getOrderTrailDistance(order) !== null ? 'Trailing ' : ''}${role}`;
     }
     const tag = order.activationData
         || order.instructionExtra?.activationData
@@ -93,6 +94,10 @@ function showOrderEditDialog(order) {
 
     document.getElementById('editOrderPrice').value = priceVal;
 
+    // Only stops trail here. One without a trail distance is offered the field too, so a trail can be added.
+    document.getElementById('editOrderTrail').value = window.client.getOrderTrailDistance(order) ?? '';
+    document.getElementById('editTrailGroup').style.display = stop ? '' : 'none';
+
     const canAddBrackets = canHaveBracketsAdded(order);
     document.getElementById('editBracketTp').value = '';
     document.getElementById('editBracketSl').value = '';
@@ -133,16 +138,25 @@ function handleOrderRevise() {
         return;
     }
 
-    try {
-        window.client.reviseOrder(
-            currentEditingOrder.uniqueId,
-            newVolume,
-            newPrice,
-            stop ? 'stop' : 'limit'
-        );
-    } catch (error) {
-        console.error('Error revising order:', error);
+    // undefined leaves the trail of an order that isn't a stop as it is.
+    let trailDistance;
+    if (stop) {
+        const trailText = document.getElementById('editOrderTrail').value.trim();
+        trailDistance = trailText === '' ? null : parseFloat(trailText);
+        if (trailDistance !== null && !(trailDistance > 0)) {
+            const msg = 'Revise: enter a positive trail distance, or leave it empty for no trail.';
+            if (window.client?.log) window.client.log(msg, 'error'); else console.error(msg);
+            return;
+        }
     }
+
+    window.client.reviseOrder(
+        currentEditingOrder.uniqueId,
+        newVolume,
+        newPrice,
+        stop ? 'stop' : 'limit',
+        trailDistance
+    ).catch(error => window.client.log(`Error revising order: ${error.message}`, 'error'));
 
     hideOrderEditDialog();
 }

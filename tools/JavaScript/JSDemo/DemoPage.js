@@ -715,8 +715,8 @@
                 const accountDisplay = accountInfo ? (accountInfo.accountName || accountInfo.displayName || position.accountId) : position.accountId;
 
                 const protection = client.getPositionProtection(position.accountId, position.marketId);
-                const stopLossPrice = client.getPositionProtectionPrice(protection.stopLoss);
-                const takeProfitPrice = client.getPositionProtectionPrice(protection.takeProfit);
+                const stopLossText = client.describePositionProtection(protection.stopLoss);
+                const takeProfitText = client.describePositionProtection(protection.takeProfit);
                 // experimental.html shares this table but has no protection dialog.
                 const canProtect = net !== 0 && typeof window.showPositionProtectionDialog === 'function';
 
@@ -727,8 +727,8 @@
                     <td class="${pnlColor}">$${pnl}</td>
                     <td class="${uplColor}">$${uplValue.toFixed(2)}</td>
                     <td>${workingBuys}/${workingSells}</td>
-                    <td>${stopLossPrice ?? '-'}</td>
-                    <td>${takeProfitPrice ?? '-'}</td>
+                    <td>${stopLossText}</td>
+                    <td>${takeProfitText}</td>
                     <td>
                         <button class="action-btn protect-btn" title="Stop loss / take profit" ${canProtect ? '' : 'disabled'}>
                             <i class="fas fa-shield-alt"></i>
@@ -810,13 +810,14 @@
                 const isEditable = order.status === 1 || order.status === 4; // Working or Held
                 const statusText = getOrderStatusText(order.status);
                 const price = getOrderDisplayPrice(order);
+                const trail = client.getOrderTrailDistance(order);
 
                 row.innerHTML = `
             <td>${time}</td>
             <td>${order.marketId}</td>
             <td>${side}</td>
             <td>${order.currentVolume?.value ?? order.currentVolume ?? '-'}</td>
-            <td>${price}</td>
+            <td>${price}${trail !== null ? ` (trail ${trail})` : ''}</td>
             <td>${statusText}</td>
             <td>${getOcoRoleText(order.ocoRole)}${order.orderLink === T4ProtoV2.t4proto.v2.common.OrderLink.ORDER_LINK_POSITION_PROTECTION ? ' (Position)' : ''}</td>
             <td>
@@ -906,6 +907,8 @@
             const isOco = elements.orderType.value === 'oco';
             standardOrderGroups.forEach(g => { if (g) g.style.display = isOco ? 'none' : ''; });
             elements.ocoGroup.style.display = isOco ? '' : 'none';
+            const trailGroup = document.getElementById('trailDistanceGroup');
+            if (trailGroup) trailGroup.style.display = elements.orderType.value === 'stop' ? '' : 'none';
         });
 
         // Bracket mode toggle handler
@@ -962,7 +965,7 @@
 
                 const side = parseInt(elements.orderSide.value);
                 const volume = parseInt(elements.orderVolume.value);
-                const priceType = elements.orderType.value; // 'limit' or 'market'
+                const priceType = elements.orderType.value; // 'limit', 'market' or 'stop'
                 const price = parseFloat(elements.orderPrice.value);
 
                 // Guard before sending: a cleared field parses to NaN, which would reach
@@ -972,7 +975,14 @@
                     return;
                 }
                 if (priceType !== 'market' && !Number.isFinite(price)) {
-                    log('Order: enter a valid price for a limit order.', 'error');
+                    log(`Order: enter a valid price for a ${priceType} order.`, 'error');
+                    return;
+                }
+
+                const trailText = priceType === 'stop' ? document.getElementById('orderTrailDistance').value.trim() : '';
+                const trailDistance = trailText === '' ? null : parseFloat(trailText);
+                if (trailDistance !== null && !(trailDistance > 0)) {
+                    log('Order: enter a positive trail distance, or leave it empty for a fixed stop.', 'error');
                     return;
                 }
 
@@ -992,7 +1002,7 @@
                 const takeProfit = takeProfitElement && takeProfitElement.value ? parseFloat(takeProfitElement.value) : null;
                 const stopLoss   = stopLossElement   && stopLossElement.value   ? parseFloat(stopLossElement.value)   : null;
 
-                await client.submitOrder(side, volume, price, priceType, takeProfit, stopLoss, trailingStop, bracketMode);
+                await client.submitOrder(side, volume, price, priceType, takeProfit, stopLoss, trailingStop, bracketMode, trailDistance);
             } catch (error) {
                 log(`Order submission error: ${error.message}`, 'error');
             }
@@ -1197,6 +1207,12 @@
 
             if (!Number.isFinite(volume) || volume < 1) {
                 log('Batch: volume must be a positive integer.', 'error');
+                return;
+            }
+
+            // Staged rows are limit or market only: a stop staged at the last trade would trigger at once.
+            if (priceType === 'stop') {
+                log('Batch: stop orders cannot be staged; use Submit Order.', 'error');
                 return;
             }
 

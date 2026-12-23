@@ -128,6 +128,7 @@
                 <select id="orderType">
                     <option value="limit">Limit</option>
                     <option value="market">Market</option>
+                    <option value="stop">Stop</option>
                     <option value="oco">OCO</option>
                 </select>
             </div>
@@ -145,6 +146,10 @@
             <div class="form-group" id="priceGroup">
                 <label for="orderPrice">Price:</label>
                 <input type="number" id="orderPrice" step="0.01" value="100">
+            </div>
+            <div class="form-group" id="trailDistanceGroup" style="display: none;">
+                <label for="orderTrailDistance">Trail Distance (price):</label>
+                <input type="number" id="orderTrailDistance" step="any" min="0" placeholder="None (fixed stop)">
             </div>
             <div class="form-group bracket-mode-group">
                 <label>Bracket Mode:</label>
@@ -426,6 +431,10 @@
                 <label for="editOrderPrice">Price:</label>
                 <input type="number" id="editOrderPrice" step="0.01">
             </div>
+            <div class="form-group" id="editTrailGroup">
+                <label for="editOrderTrail">Trail Distance (price):</label>
+                <input type="number" id="editOrderTrail" step="any" min="0" placeholder="None">
+            </div>
             <div id="editBracketGroup">
                 <div class="form-group">
                     <label for="editBracketTp">Add Take Profit (price):</label>
@@ -457,11 +466,19 @@
             <p id="protectionError" class="log-error" style="display: none; margin-top: 0; font-size: 12px;"></p>
             <div class="form-group">
                 <label for="protectionStopLoss">Stop Loss (price):</label>
-                <input type="number" id="protectionStopLoss" step="0.01" placeholder="None">
+                <input type="number" id="protectionStopLoss" step="any" placeholder="None">
             </div>
             <div class="form-group">
-                <label for="protectionTakeProfit">Take Profit (price):</label>
-                <input type="number" id="protectionTakeProfit" step="0.01" placeholder="None">
+                <label for="protectionStopLossTrail">Stop Loss Trail Distance:</label>
+                <input type="number" id="protectionStopLossTrail" step="any" min="0" placeholder="None (fixed stop)">
+            </div>
+            <div class="form-group">
+                <label for="protectionTakeProfit" id="protectionTakeProfitLabel">Take Profit (price):</label>
+                <input type="number" id="protectionTakeProfit" step="any" placeholder="None">
+            </div>
+            <div class="form-group">
+                <label for="protectionTakeProfitTrail">Take Profit Trail Distance:</label>
+                <input type="number" id="protectionTakeProfitTrail" step="any" min="0" placeholder="None (fixed limit)">
             </div>
         </div>
         <div class="order-edit-footer">

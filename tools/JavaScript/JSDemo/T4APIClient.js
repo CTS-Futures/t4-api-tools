@@ -366,7 +366,7 @@ class T4APIClient {
     // given account/market. Shared by submitOrder (single send) and submitBatch
     // (atomic multi-submission). Returns { submission, info }; info carries the
     // derived values submitOrder needs for its log lines.
-    buildOrderSubmit({ accountId, marketId, side, volume, price, priceType = 'limit', takeProfitDollars = null, stopLossDollars = null, trailingStop = false, bracketMode = 'dollars', existingOrderId = null }) {
+    buildOrderSubmit({ accountId, marketId, side, volume, price, priceType = 'limit', takeProfitDollars = null, stopLossDollars = null, trailingStop = false, bracketMode = 'dollars', existingOrderId = null, trailDistance = null }) {
         if (!accountId || !marketId) {
             throw new Error('No account or market selected');
         }
@@ -428,6 +428,14 @@ class T4APIClient {
             ClOrdId: crypto.randomUUID()
 
         }];
+
+        // A stop entry with a trail distance follows the market once it is working.
+        if (trailDistance !== null) {
+            if (priceTypeValue !== T4ProtoV2.t4proto.v2.common.PriceType.PRICE_TYPE_STOP_MARKET) {
+                throw new Error('Order: only stop orders can have a trail distance');
+            }
+            orders[0].trailDistance = { value: this.formatTrailDistance(trailDistance, marketId) };
+        }
 
         // Adding brackets to an existing order: the trigger names that order instead of
         // creating a new one. The server takes its side, price and volume from the live order.
@@ -540,7 +548,7 @@ class T4APIClient {
         };
     }
 
-    async submitOrder(side, volume, price, priceType = 'limit', takeProfitDollars = null, stopLossDollars = null, trailingStop = false, bracketMode = 'dollars') {
+    async submitOrder(side, volume, price, priceType = 'limit', takeProfitDollars = null, stopLossDollars = null, trailingStop = false, bracketMode = 'dollars', trailDistance = null) {
         if (!this.selectedAccount || !this.currentMarketId) {
             throw new Error('No account or market selected');
         }
@@ -549,7 +557,7 @@ class T4APIClient {
             accountId: this.selectedAccount,
             marketId: this.currentMarketId,
             side, volume, price, priceType,
-            takeProfitDollars, stopLossDollars, trailingStop, bracketMode
+            takeProfitDollars, stopLossDollars, trailingStop, bracketMode, trailDistance
         });
         const { buySellValue, priceTypeValue, protectionSide, hasBracketOrders } = info;
 
@@ -561,7 +569,7 @@ class T4APIClient {
         const sideText = buySellValue === T4ProtoV2.t4proto.v2.common.BuySell.BUY_SELL_BUY ? 'Buy' : 'Sell';
         const priceText = priceTypeValue === T4ProtoV2.t4proto.v2.common.PriceType.PRICE_TYPE_MARKET ? 'Market' : price;
 
-        this.log(`Order submitted: ${sideText} ${volume} @ ${priceText} (Type: ${priceType}, Bracket: ${bracketMode})`, 'info');
+        this.log(`Order submitted: ${sideText} ${volume} @ ${priceText} (Type: ${priceType}${trailDistance !== null ? `, Trail: ${trailDistance}` : ''}, Bracket: ${bracketMode})`, 'info');
 
         if (takeProfitDollars !== null) {
             const tpLabel = bracketMode === 'price' ? `Price ${takeProfitDollars}` : `$${takeProfitDollars}`;
@@ -806,7 +814,9 @@ class T4APIClient {
     }
 
 
-async reviseOrder(orderId, volume, price, priceType = 'limit') {
+// trailDistance: undefined keeps the trail the order has, null or 0 removes it. The server clears the trail of
+// an order revised without one, so it is always sent along.
+async reviseOrder(orderId, volume, price, priceType = 'limit', trailDistance = undefined) {
     if (!this.selectedAccount) {
         throw new Error('No account selected');
     }
@@ -846,6 +856,11 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
         revision.limitPrice = { value: priceStr };
     }
 
+    const trail = trailDistance === undefined ? this.getOrderTrailDistance(order) : trailDistance;
+    if (trail) {
+        revision.trailPrice = { value: this.formatTrailDistance(trail, marketId) };
+    }
+
     const orderRevise = {
         orderRevise: {
             accountId: this.selectedAccount,
@@ -856,7 +871,7 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
     };
 
     await this.sendMessage(orderRevise);
-    this.log(`Order revised: ${orderId} - Volume: ${volume}, ${isStop ? 'stop' : 'limit'} price: ${priceStr}`, 'info');
+    this.log(`Order revised: ${orderId} - Volume: ${volume}, ${isStop ? 'stop' : 'limit'} price: ${priceStr}${trail ? `, trail: ${revision.trailPrice.value}` : ''}`, 'info');
 }
 
     async flattenPosition(accountId, marketId, netPosition) {
@@ -907,18 +922,24 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
     // stop loss as a stop. The account server keeps their volume at the size of the position, revising them
     // whenever it changes, and pulls them when it goes flat or changes side. When one fills, the other is
     // revised down to what is left of the position, and pulled once it is flat.
+    //
+    // Either can trail. A stop loss with a trail distance follows the market from its stop price. A trailing take
+    // profit is a stop the server holds until a trade reaches the target; it is then sent to the exchange one trail
+    // distance behind the target and follows the market. Once it is at or past the stop loss, the server pulls the
+    // stop loss.
 
-    // The working stop loss and take profit of a position, or null for each one it doesn't have.
+    // The live stop loss and take profit of a position, or null for each one it doesn't have. A trailing take
+    // profit is held until its target trades, every other one is working.
     getPositionProtection(accountId, marketId) {
-        const { OrderLink, OCORole, OrderStatus, ActivationType } = T4ProtoV2.t4proto.v2.common;
+        const { OrderLink, OCORole, OrderStatus } = T4ProtoV2.t4proto.v2.common;
         const protection = { stopLoss: null, takeProfit: null };
 
         for (const order of this.orders.values()) {
+            const isLive = order.status === OrderStatus.ORDER_STATUS_WORKING || order.status === OrderStatus.ORDER_STATUS_HELD;
             if (order.orderLink !== OrderLink.ORDER_LINK_POSITION_PROTECTION
                 || order.accountId !== accountId
                 || order.marketId !== marketId
-                || order.status !== OrderStatus.ORDER_STATUS_WORKING
-                || order.activationType === ActivationType.ACTIVATION_TYPE_TRIGGERED) {
+                || !isLive) {
                 continue;
             }
 
@@ -930,6 +951,52 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
         }
 
         return protection;
+    }
+
+    // The decimals prices of a market are sent with in this session's price format.
+    getMarketPriceDecimals(marketId) {
+        const marketDetails = this.getMarketDetails(marketId);
+        if (!marketDetails) return 2;
+        return this.config.priceFormat === 0 ? marketDetails.decimals : marketDetails.realDecimals;
+    }
+
+    // Formats a trail distance for the wire, refusing one that is not a positive distance at the market's precision.
+    formatTrailDistance(trailDistance, marketId) {
+        const text = Number(trailDistance).toFixed(this.getMarketPriceDecimals(marketId));
+        if (!(Number(text) > 0)) {
+            throw new Error('The trail distance must be a positive price distance');
+        }
+        return text;
+    }
+
+    // The distance an order trails the market by, or null when it doesn't trail.
+    getOrderTrailDistance(order) {
+        const trail = parseFloat(order?.trailPrice?.value);
+        return trail > 0 ? trail : null;
+    }
+
+    // The price a held order is activated at, or null. The server reports activation details as T4 JSON with the
+    // price in T4's own format, so it is scaled to this session's price format.
+    getOrderActivationPrice(order) {
+        if (!order?.activationDetails) return null;
+
+        let price;
+        try {
+            price = parseFloat(JSON.parse(order.activationDetails).Prc);
+        } catch {
+            return null;
+        }
+        if (!Number.isFinite(price)) return null;
+
+        const { PRICE_FORMAT_REAL, PRICE_FORMAT_CLEARING_DECIMAL } = T4ProtoV2.t4proto.v2.common.PriceFormat;
+        const marketDetails = this.getMarketDetails(order.marketId);
+        if (this.config.priceFormat === PRICE_FORMAT_REAL) {
+            return marketDetails ? price / 10 ** marketDetails.realDecimals : null;
+        }
+        if (this.config.priceFormat === PRICE_FORMAT_CLEARING_DECIMAL) {
+            return marketDetails ? price / 10 ** marketDetails.clearingDecimals : null;
+        }
+        return price;
     }
 
     // Keeps the last trade price of a market: the price a new stop loss or take profit is checked against.
@@ -963,22 +1030,56 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
         return `${label} ${price} must be ${mustBeBelow ? 'below' : 'above'} the market price ${marketPrice} for a ${isLong ? 'long' : 'short'} position`;
     }
 
-    // The trigger price of a position protection leg: the stop price of a stop loss, the limit price of a take profit.
-    getPositionProtectionPrice(order) {
+    // What a position's stop loss or take profit order does now, or null when there is no order:
+    //   price      the stop price of a stop loss; the limit or target price of a take profit; the stop price of a
+    //              trailing take profit that is already following the market
+    //   trail      the trail distance, or null when it doesn't trail
+    //   trailing   whether it trails
+    //   activated  whether it is a trailing take profit whose target has traded
+    getPositionProtectionState(order) {
         if (!order) return null;
-        const isStopLoss = order.ocoRole === T4ProtoV2.t4proto.v2.common.OCORole.OCO_ROLE_STOP_LOSS;
-        const value = isStopLoss
-            ? (order.currentStopPrice?.value || order.stopPrice?.value)
-            : (order.currentLimitPrice?.value || order.limitPrice?.value);
-        const price = parseFloat(value);
-        return Number.isFinite(price) ? price : null;
+
+        const { OCORole, PriceType, ActivationType } = T4ProtoV2.t4proto.v2.common;
+        const toPrice = (value) => {
+            const price = parseFloat(value);
+            return Number.isFinite(price) ? price : null;
+        };
+        const stopPrice = toPrice(order.currentStopPrice?.value || order.newStopPrice?.value || order.stopPrice?.value);
+        const limitPrice = toPrice(order.currentLimitPrice?.value || order.newLimitPrice?.value || order.limitPrice?.value);
+        const trail = this.getOrderTrailDistance(order);
+
+        if (order.ocoRole === OCORole.OCO_ROLE_STOP_LOSS) {
+            return { price: stopPrice, trail, trailing: trail !== null, activated: false };
+        }
+        if (order.priceType !== PriceType.PRICE_TYPE_STOP_MARKET) {
+            return { price: limitPrice, trail: null, trailing: false, activated: false };
+        }
+
+        const isHeld = order.activationType === ActivationType.ACTIVATION_TYPE_AT_OR_ABOVE_TRADE_TICKS
+            || order.activationType === ActivationType.ACTIVATION_TYPE_AT_OR_BELOW_TRADE_TICKS;
+        return {
+            price: isHeld ? this.getOrderActivationPrice(order) : stopPrice,
+            trail,
+            trailing: true,
+            activated: !isHeld
+        };
+    }
+
+    // Describes a position's stop loss or take profit order in a few words, or '-' when there is none.
+    describePositionProtection(order) {
+        const state = this.getPositionProtectionState(order);
+        if (!state) return '-';
+        const price = state.price ?? '?';
+        if (!state.trailing) return String(price);
+        return state.activated ? `${price} (trailing ${state.trail}, active)` : `${price} (trail ${state.trail})`;
     }
 
     // Sets the stop loss and take profit of a position to exactly the given prices, the way TradingView
     // edits position brackets: a bracket the position doesn't have is added, one at another price is
     // moved, and one passed as null is removed. Each bracket is independent, so changing one never
-    // touches the other.
-    async setPositionProtection(accountId, marketId, netPosition, stopLossPrice, takeProfitPrice) {
+    // touches the other. A trail distance makes that bracket trail, null makes it a fixed one; for a trailing
+    // take profit the price is the target that starts the trail.
+    async setPositionProtection(accountId, marketId, netPosition, stopLossPrice, takeProfitPrice, stopLossTrail = null, takeProfitTrail = null) {
         if (!accountId || !marketId) {
             throw new Error('Protect position: no account or market');
         }
@@ -986,87 +1087,155 @@ async reviseOrder(orderId, volume, price, priceType = 'limit') {
             throw new Error('Protect position: there is no open position to protect');
         }
         const invalid = (price) => price !== null && !Number.isFinite(price);
-        if (invalid(stopLossPrice) || invalid(takeProfitPrice)) {
+        if ([stopLossPrice, takeProfitPrice, stopLossTrail, takeProfitTrail].some(invalid)) {
             throw new Error('Protect position: prices must be numbers');
+        }
+        if ((stopLossPrice === null && stopLossTrail !== null) || (takeProfitPrice === null && takeProfitTrail !== null)) {
+            throw new Error('Protect position: a trail distance needs a price to start from');
         }
 
         // The positions table lists every account; its brackets are only known once its orders are subscribed.
         await this.ensureAccountsSubscribed([accountId]);
 
-        const { OrderLink, OCORole, BuySell, PriceType, TimeType, ActivationType } = T4ProtoV2.t4proto.v2.common;
-        const current = this.getPositionProtection(accountId, marketId);
-        const closingSide = netPosition > 0 ? BuySell.BUY_SELL_SELL : BuySell.BUY_SELL_BUY;
-
-        const marketDetails = this.getMarketDetails(marketId);
-        const priceDecimals = marketDetails
-            ? ((this.config.priceFormat === 0) ? marketDetails.decimals : marketDetails.realDecimals)
-            : 2;
+        const { OCORole } = T4ProtoV2.t4proto.v2.common;
+        const existing = this.getPositionProtection(accountId, marketId);
+        const priceDecimals = this.getMarketPriceDecimals(marketId);
         const formatPrice = (price) => Number(price).toFixed(priceDecimals);
+        const buildLeg = (label, role, price, trail, order) => ({
+            label, role, price, order,
+            trail: trail === null ? null : Number(this.formatTrailDistance(trail, marketId)),
+            state: this.getPositionProtectionState(order)
+        });
 
         const legs = [
-            { label: 'Stop loss', role: OCORole.OCO_ROLE_STOP_LOSS, priceType: PriceType.PRICE_TYPE_STOP_MARKET, price: stopLossPrice, order: current.stopLoss },
-            { label: 'Take profit', role: OCORole.OCO_ROLE_TAKE_PROFIT, priceType: PriceType.PRICE_TYPE_LIMIT, price: takeProfitPrice, order: current.takeProfit }
+            buildLeg('Stop loss', OCORole.OCO_ROLE_STOP_LOSS, stopLossPrice, stopLossTrail, existing.stopLoss),
+            buildLeg('Take profit', OCORole.OCO_ROLE_TAKE_PROFIT, takeProfitPrice, takeProfitTrail, existing.takeProfit)
         ];
-        const priceField = (leg) => leg.priceType === PriceType.PRICE_TYPE_STOP_MARKET ? 'stopPrice' : 'limitPrice';
-        const isNewOrMoved = (leg) => leg.price !== null
-            && (!leg.order || Number(formatPrice(leg.price)) !== this.getPositionProtectionPrice(leg.order));
+        const samePrice = (a, b) => a !== null && b !== null && formatPrice(a) === formatPrice(b);
+        const isMoved = (leg) => !samePrice(leg.price, leg.state.price);
+        const isTrailChanged = (leg) => leg.trail === null || leg.state.trail === null
+            ? leg.trail !== leg.state.trail
+            : !samePrice(leg.trail, leg.state.trail);
+        // A fixed take profit is a limit and a trailing one a stop, so changing between them takes a new order.
+        const mustReplace = (leg) => leg.role === OCORole.OCO_ROLE_TAKE_PROFIT && leg.state.trailing !== (leg.trail !== null);
 
-        this.checkPositionProtectionPrices(marketId, netPosition, legs.filter(isNewOrMoved), formatPrice);
-
-        const newOrders = legs
-            .filter(leg => leg.price !== null && !leg.order)
-            .map(leg => ({
-                ocoRole: leg.role,
-                buySell: closingSide,
-                priceType: leg.priceType,
-                timeType: TimeType.TIME_TYPE_GOOD_TILL_CANCELLED,
-                activationType: ActivationType.ACTIVATION_TYPE_IMMEDIATE,
-                // The server keeps the volume at the size of the position from here on.
-                volume: { value: String(Math.abs(netPosition)) },
-                [priceField(leg)]: { value: formatPrice(leg.price) },
-                ClOrdId: crypto.randomUUID()
-            }));
-
-        if (newOrders.length > 0) {
-            const submission = {
-                accountId,
-                marketId,
-                orderLink: OrderLink.ORDER_LINK_POSITION_PROTECTION,
-                manualOrderIndicator: true,
-                orders: newOrders
-            };
-            await this.sendMessage({ orderSubmit: submission });
-            this.logSubmittedClOrdIds(submission);
+        const kept = legs.filter(leg => leg.price !== null);
+        if (kept.some(leg => leg.state?.activated && (mustReplace(leg) || isMoved(leg)))) {
+            throw new Error('Protect position: the target of the trailing take profit has traded, so only its trail distance can change. Remove it to add another one.');
         }
 
-        for (const leg of legs) {
-            if (!leg.order) continue;
+        const added = kept.filter(leg => !leg.order);
+        const replaced = kept.filter(leg => leg.order && mustReplace(leg));
+        const revised = kept.filter(leg => leg.order && !mustReplace(leg) && (isMoved(leg) || isTrailChanged(leg)));
+        const removed = legs.filter(leg => leg.price === null && leg.order);
 
-            if (leg.price === null) {
-                await this.sendMessage({
-                    orderPull: { accountId, marketId, manualOrderIndicator: true, pulls: [{ uniqueId: leg.order.uniqueId }] }
-                });
-            } else if (isNewOrMoved(leg)) {
-                await this.sendMessage({
-                    orderRevise: {
-                        accountId,
-                        marketId,
-                        manualOrderIndicator: true,
-                        revisions: [{
-                            uniqueId: leg.order.uniqueId,
-                            // Ignored by the server, which keeps the volume at the size of the position.
-                            volume: { value: String(leg.order.currentVolume?.value ?? leg.order.currentVolume ?? Math.abs(netPosition)) },
-                            [priceField(leg)]: { value: formatPrice(leg.price) }
-                        }]
-                    }
-                });
-            }
+        this.checkPositionProtectionPrices(marketId, netPosition, [...added, ...replaced, ...revised.filter(isMoved)], formatPrice);
+
+        for (const leg of [...removed, ...replaced]) {
+            await this.sendMessage({
+                orderPull: { accountId, marketId, manualOrderIndicator: true, pulls: [{ uniqueId: leg.order.uniqueId }] }
+            });
+        }
+
+        for (const leg of revised) {
+            await this.sendMessage({
+                orderRevise: {
+                    accountId,
+                    marketId,
+                    manualOrderIndicator: true,
+                    revisions: [this.buildPositionProtectionRevision(leg, netPosition, formatPrice)]
+                }
+            });
+        }
+
+        if (added.length > 0) {
+            await this.submitPositionProtection(accountId, marketId, netPosition, added, formatPrice);
+        }
+
+        // A position takes one take profit at a time, so the new one goes after the server confirms the pull.
+        for (const leg of replaced) {
+            await this.waitForOrderToEnd(leg.order.uniqueId);
+            await this.submitPositionProtection(accountId, marketId, netPosition, [leg], formatPrice);
         }
 
         const describe = (leg) => leg.price === null
             ? (leg.order ? 'removed' : 'none')
-            : `${leg.order ? 'at' : 'added at'} ${formatPrice(leg.price)}`;
+            : `${leg.order ? 'at' : 'added at'} ${formatPrice(leg.price)}${leg.trail !== null ? ` trailing by ${formatPrice(leg.trail)}` : ''}`;
         this.log(`Position protection for ${marketId} (net ${netPosition}): stop loss ${describe(legs[0])}, take profit ${describe(legs[1])}`, 'info');
+    }
+
+    // The price fields of a stop loss or take profit, for a submission or a revision.
+    getPositionProtectionPriceFields(leg, netPosition, formatPrice) {
+        const isStopLoss = leg.role === T4ProtoV2.t4proto.v2.common.OCORole.OCO_ROLE_STOP_LOSS;
+        if (isStopLoss || leg.state?.activated) {
+            return { stopPrice: { value: formatPrice(leg.price) } };
+        }
+        if (leg.trail === null) {
+            return { limitPrice: { value: formatPrice(leg.price) } };
+        }
+
+        // The stop starts one trail distance behind the target.
+        const startingStop = netPosition > 0 ? leg.price - leg.trail : leg.price + leg.trail;
+        return {
+            stopPrice: { value: formatPrice(startingStop) },
+            activationData: { price: { value: formatPrice(leg.price) } }
+        };
+    }
+
+    buildPositionProtectionRevision(leg, netPosition, formatPrice) {
+        return {
+            uniqueId: leg.order.uniqueId,
+            // Ignored by the server, which keeps the volume at the size of the position.
+            volume: { value: String(leg.order.currentVolume?.value ?? leg.order.currentVolume ?? Math.abs(netPosition)) },
+            ...this.getPositionProtectionPriceFields(leg, netPosition, formatPrice),
+            // Without a trail price the server stops the trail.
+            ...(leg.trail !== null ? { trailPrice: { value: formatPrice(leg.trail) } } : {})
+        };
+    }
+
+    async submitPositionProtection(accountId, marketId, netPosition, legs, formatPrice) {
+        const { OrderLink, OCORole, BuySell, PriceType, TimeType, ActivationType } = T4ProtoV2.t4proto.v2.common;
+        const isLong = netPosition > 0;
+        const isLimit = (leg) => leg.role === OCORole.OCO_ROLE_TAKE_PROFIT && leg.trail === null;
+        const isTrailingTakeProfit = (leg) => leg.role === OCORole.OCO_ROLE_TAKE_PROFIT && leg.trail !== null;
+        const targetActivation = isLong
+            ? ActivationType.ACTIVATION_TYPE_AT_OR_ABOVE_TRADE_TICKS
+            : ActivationType.ACTIVATION_TYPE_AT_OR_BELOW_TRADE_TICKS;
+
+        const submission = {
+            accountId,
+            marketId,
+            orderLink: OrderLink.ORDER_LINK_POSITION_PROTECTION,
+            manualOrderIndicator: true,
+            orders: legs.map(leg => ({
+                ocoRole: leg.role,
+                buySell: isLong ? BuySell.BUY_SELL_SELL : BuySell.BUY_SELL_BUY,
+                priceType: isLimit(leg) ? PriceType.PRICE_TYPE_LIMIT : PriceType.PRICE_TYPE_STOP_MARKET,
+                timeType: TimeType.TIME_TYPE_GOOD_TILL_CANCELLED,
+                activationType: isTrailingTakeProfit(leg) ? targetActivation : ActivationType.ACTIVATION_TYPE_IMMEDIATE,
+                // The server keeps the volume at the size of the position from here on.
+                volume: { value: String(Math.abs(netPosition)) },
+                // The order replaced by this one has no say in its prices.
+                ...this.getPositionProtectionPriceFields({ ...leg, state: null }, netPosition, formatPrice),
+                ...(leg.trail !== null ? { trailDistance: { value: formatPrice(leg.trail) } } : {}),
+                ClOrdId: crypto.randomUUID()
+            }))
+        };
+        await this.sendMessage({ orderSubmit: submission });
+        this.logSubmittedClOrdIds(submission);
+    }
+
+    // Waits until an order is no longer working or held.
+    async waitForOrderToEnd(uniqueId, timeoutMs = 5000) {
+        const { ORDER_STATUS_WORKING, ORDER_STATUS_HELD } = T4ProtoV2.t4proto.v2.common.OrderStatus;
+        const isLive = () => [ORDER_STATUS_WORKING, ORDER_STATUS_HELD].includes(this.orders.get(uniqueId)?.status);
+        const deadline = Date.now() + timeoutMs;
+        while (isLive()) {
+            if (Date.now() >= deadline) {
+                throw new Error(`Protect position: order ${uniqueId} was not pulled in time, so its replacement was not sent`);
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
     }
 
     // Refuses, before anything is sent, a new or moved stop loss / take profit that is on the wrong side
